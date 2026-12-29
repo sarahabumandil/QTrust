@@ -1,0 +1,342 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage[T1]{fontenc}
+\usepackage{amsmath,amssymb,graphicx,booktabs,cite,url}
+\usepackage{algorithm,algorithmic}
+\usepackage{tikz}
+\usetikzlibrary{shapes.geometric, arrows.meta, positioning, fit, backgrounds, calc}
+
+% ---------- pending results (CREMA-D GPU runs not yet executed) ----------
+\newcommand{\pend}{\textit{Scheduled}}
+\newcommand{\resBaseAcc}{\pend}\newcommand{\resBaseF}{\pend}
+\newcommand{\resCAAcc}{\pend}\newcommand{\resCAF}{\pend}
+\newcommand{\resARLAcc}{\pend}\newcommand{\resARLF}{\pend}
+\newcommand{\resPooledAcc}{\pend}\newcommand{\resPooledF}{\pend}
+\newcommand{\resOursAcc}{\pend}\newcommand{\resOursF}{\pend}
+\newcommand{\bestBaseAcc}{\pend}\newcommand{\bestBaseF}{\pend}
+\newcommand{\bestCAAcc}{\pend}\newcommand{\bestCAF}{\pend}
+\newcommand{\bestARLAcc}{\pend}\newcommand{\bestARLF}{\pend}
+\newcommand{\bestPooledAcc}{\pend}\newcommand{\bestPooledF}{\pend}
+\newcommand{\bestOursAcc}{\pend}\newcommand{\bestOursF}{\pend}
+\newcommand{\seedsBase}{--}\newcommand{\seedsCA}{--}\newcommand{\seedsARL}{--}
+\newcommand{\seedsPooled}{--}\newcommand{\seedsOurs}{--}
+\newcommand{\gainARLAcc}{--}\newcommand{\gainARLF}{--}
+\newcommand{\gainBaseAcc}{--}\newcommand{\gainBaseF}{--}
+
+\title{Avoiding Pooled Degeneracy and Modality Leakage in Cross Attentive Asymmetric Representation Learning}
+
+% IEEEtran has no \linebreakand by default: define a two-row author block
+\makeatletter
+\newcommand{\linebreakand}{\end{@IEEEauthorhalign}\hfill\mbox{}\par\mbox{}\hfill\begin{@IEEEauthorhalign}}
+\makeatother
+
+\author{
+\IEEEauthorblockN{Sarah Ahmed Aboumandîle}
+\IEEEauthorblockA{\textit{University College of Applied Sciences (UCAS)}\\Gaza , Palestine}
+\and
+\IEEEauthorblockN{Asala Abu Gharara}
+\IEEEauthorblockA{\textit{University College of Applied Sciences (UCAS)}\\Gaza , Palestine}
+\linebreakand
+\IEEEauthorblockN{Mahmoud Mansour Abdo}
+\IEEEauthorblockA{\textit{Dept. of Electrical Technology, Assiut International}\\
+\textit{Technological University (AITU), Egyptian-German}\\\textit{College of Technology}, Egypt}
+\and
+\IEEEauthorblockN{Medhat Attia}
+\IEEEauthorblockA{\textit{School of Computing and Engineering}\\
+\textit{University of West London}, London, United Kingdom}
+\thanks{This research was conducted under the academic supervision of Dr.~Israa Farwana and Dr.~Shadia Baroud at the University College of Applied Sciences (UCAS), and aligns with the Nabra Multimodal Sensing Project. Code and documentation: \protect\url{https://github.com/sarahabumandil/QTrust}}
+}
+\begin{document}
+\maketitle
+
+\begin{abstract}
+In audio visual emotion recognition , speech and facial expressions rarely learn at the same pace or carry equal reliability. Existing studies have largely split into two separate directions: cross attention models focus on how modalities interact, whereas imbalance aware methods such as Asymmetric Representation Learning (ARL) adjust gradient updates on top of simple feature concatenation. When integrating cross-attention into ARL, we uncovered two structural pitfalls. First , computing attention over globally pooled vectors is mathematically trivial because all attention weights collapse to one, turning the attention block into a plain linear projection. Second , passing zeroed inputs through cross-attention leaks features from the active modality into ARL's auxiliary unimodal branches. To solve both issues, we apply bi directional cross attention directly over unpooled spatial temporal tokens and isolate the unimodal paths by bypassing the attention layers and zero padding the shared classifier. Alongside this architectural design, we outline a six modality fairness taxonomy extending beyond audio and vision. We release our leak free PyTorch codebase and a three-seed CREMAD evaluation protocol alongside published baselines, with full GPU training scheduled as our immediate next milestone.
+\end{abstract}
+
+
+\begin{IEEEkeywords}
+multimodal learning , emotion recognition , cross attention , modality imbalance , audio visual fusion
+\end{IEEEkeywords}
+
+\section{Introduction}
+Inferring human emotion in real world settings rarely works when a system relies on a single cue . Background noise can easily obscure vocal prosody, while poor lighting or head movement can hide facial expressions~\cite{byeon}. Combining audio and vision helps, yet in sensor rich platforms such as the Nabra project, adding more inputs does not automatically guarantee better recognition.
+
+In fact, standard joint training often degrades accuracy. On CREMAD, jointly trained concatenation reaches only 58.83\%, falling behind a model trained on video alone (62.17\%)~\cite{arl}. When one stream converges faster or carries cleaner features, it dominates gradient updates during backpropagation and leaves the weaker encoder under trained.
+
+Existing studies treat cross modal interaction and gradient balancing as two separate problems. Cross-attention models let speech and visual features attend to each other~\cite{praveen,byeon}, but they do not control how strongly each backbone updates. Conversely, imbalance-aware methods regulate those gradient shares~\cite{ogm,arl,pdmp}, yet ARL fixes its primary benchmark to simple concatenation~\cite{arl}. This leaves a direct architectural question : does token level bi directional cross attention add value when trained jointly with ARL?
+
+To answer this question , we build a controlled replacement for the fusion head inside ARL , leaving full GPU execution as our immediate next milestone. Our contributions are:
+
+\begin{itemize}
+\item We build a bi directional cross attention module over unpooled audio and visual tokens that fits into ARL without extra unimodal classifiers (Section~\ref{sec:method}) .
+\item We prove mathematically that attention between globally pooled vectors collapses into a basic linear projection , and we design an ablation setup to isolate this effect (Sections~\ref{sec:method} and~\ref{sec:exp}) .
+\item We propose a six modality fairness taxonomy that separates deciding \emph{which sensors enter a system} from \emph{how active modalities are weighted during training} (Section~\ref{sec:method}) .
+\item We release a clean PyTorch codebase built on the ARL repository along with a three seed CREMA D evaluation protocol (Section~\ref{sec:exp}) .
+\end{itemize}
+
+\section{Related Work}
+\subsection{Audio Visual Fusion and Cross Attention}
+Attention based fusion replaces fixed concatenation with feature dependent interaction . Praveen \emph{et al.} let each modality attend to a joint audio visual representation for dimensional emotion estimation~\cite{praveen} . Byeon \emph{et al.} pair bi directional cross attention with a temporal convolutional network (TCN) , which stacks causal convolutions over time~\cite{tcn} , alongside a text guided contrastive loss for expression recognition in the wild~\cite{byeon} . Our module adopts a similar bi directional design but skips temporal modeling , since we sample only a single frame per clip .
+
+\subsection{Modality Imbalance and Asymmetric Optimization}
+Imbalance aware training methods prevent joint optimization from wasting useful unimodal signals . OGM GE~\cite{ogm} , AGM~\cite{agm} , and PMR~\cite{pmr} adjust gradients or feature representations to push modalities toward equal learning . Grad Blending~\cite{gblend} , MLA~\cite{mla} , MMPareto~\cite{mmpareto} , and D\&R~\cite{dr} rely on separate unimodal losses , alternating updates , or re learning stages . In contrast , ARL~\cite{arl} and PDMP~\cite{pdmp} show that forcing equal weights is suboptimal : ARL scales each modality's share inversely with its prediction variance , whereas PDMP favors whichever modality performs best on its own .
+
+
+\subsection{Low Quality and Beyond Triad Learning}
+Studies extending beyond audio , vision , and text mostly examine noisy data and missing inputs . Zhang \emph{et al.} group low quality multimodal fusion into noisy , incomplete , imbalanced , and quality varying cases~\cite{lowq} . Wu \emph{et al.} review missing modality learning and cover physiological , biosensor , and motion sensor streams~\cite{missing} . Among the studies we examine , however , imbalance aware optimizers have not been tested on physiological or environmental signals~\cite{arl,pdmp} .
+
+\section{Proposed Methodology}\label{sec:method}
+\subsection{Conceptual Six Modality Fairness Framework}
+Fairness can fail before training even begins if an entire class of signals is excluded from the system . Table~\ref{tab:tax} outlines six modality classes alongside the primary quality risk we expect for each , adopting the categories from~\cite{lowq} . These entries represent design hypotheses rather than empirical measurements . Since ARL relies strictly on unimodal and fused logits , its weighting rule applies to any backbone ; this supports an architecture independent criterion , though its performance outside audio and vision remains untested .
+
+\begin{table}[t]
+\caption{Conceptual taxonomy (hypotheses , not evaluated)}\label{tab:tax}
+\centering
+\begin{tabular}{ll}
+\toprule
+Modality class & Expected primary risk\\
+\midrule
+Language & Noise , incompleteness\\
+Audio & Noise , quality variation\\
+Vision & Occlusion , quality variation\\
+Touch and motion & Incompleteness , sensor drift\\
+Physiological indicators & Noise , subject variation , imbalance\\
+Environmental sensors & Weak task relevance , imbalance\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+
+\subsection{Encoders and Bi Directional Cross Attention}
+Effective cross modal interaction requires multiple spatial or temporal positions to attend across . Two separate ResNet 18 backbones~\cite{resnet} extract an audio feature map and a visual feature map , which we flatten into token sequences $Z_a\in\mathbb{R}^{N_a\times d}$ and $Z_v\in\mathbb{R}^{N_v\times d}$ with embedding dimension $d=512$ . Given the input resolutions specified in Section~\ref{sec:exp} , the audio sequence spans $N_a=54$ time frequency positions while the visual sequence covers $N_v=49$ spatial grid locations from a single frame . Fig.~\ref{fig:arch} illustrates the full network layout .
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+  font=\scriptsize, >={Stealth[length=1.6mm]},
+  box/.style={draw, rounded corners=1.5pt, align=center, minimum height=6.5mm, inner sep=1.5pt, text width=18mm},
+  uni/.style={box, text width=17mm, inner sep=0.5pt, densely dashed, fill=orange!10},
+  main/.style={box, fill=blue!7},
+  flow/.style={->, semithick},
+  side/.style={->, semithick, densely dashed},
+  grad/.style={->, semithick, dotted, red!70!black}]
+\node[box]  (xa) at (-1.25,0)    {Spectrogram $X_a$};
+\node[box]  (xv) at (1.25,0)     {Video frame $X_v$};
+\node[main] (ea) at (-1.25,-1.0) {ResNet 18 $E_a$};
+\node[main] (ev) at (1.25,-1.0)  {ResNet 18 $E_v$};
+\node[box]  (za) at (-1.25,-2.0) {Tokens $Z_a$};
+\node[box]  (zv) at (1.25,-2.0)  {Tokens $Z_v$};
+\node[main] (ma) at (-1.25,-3.4) {$\mathrm{MHA}_{a\leftarrow v}$};
+\node[main] (mv) at (1.25,-3.4)  {$\mathrm{MHA}_{v\leftarrow a}$};
+\node[main] (na) at (-1.25,-4.4) {Add \& $\mathrm{LN}_a$};
+\node[main] (nv) at (1.25,-4.4)  {Add \& $\mathrm{LN}_v$};
+\node[main, text width=30mm] (pool) at (0,-5.45) {Mean pool + concatenate};
+\node[main, text width=30mm] (head) at (0,-6.35) {Linear head $(W,b)$};
+\node[box, text width=10mm]  (pf)   at (0,-7.35) {$p^f$};
+
+\node[uni] (ua) at (-3.43,-4.4)  {$\overline{\mathrm{LN}_a(Z_a)}$\\ no attention};
+\node[uni] (uv) at (3.43,-4.4)   {$\overline{\mathrm{LN}_v(Z_v)}$\\ no attention};
+\node[uni] (wa) at (-3.43,-6.35) {\tiny$W[\overline{\mathrm{LN}_a(Z_a)};\mathbf{0}]$\\${}+b$};
+\node[uni] (wv) at (3.43,-6.35)  {\tiny$W[\mathbf{0};\overline{\mathrm{LN}_v(Z_v)}]$\\${}+b$};
+\node[uni] (pa) at (-3.43,-7.35) {$p^{m_0}$};
+\node[uni] (pv) at (3.43,-7.35)  {$p^{m_1}$};
+
+\node[box, text width=34mm, fill=red!6] (mod) at (0,-8.55) {Variance aware modulation\\ $a^{m_0},a^{m_1}$};
+\node[box, text width=34mm, fill=green!8] (loss) at (0,-9.65) {$\mathcal{L}_{ARL}(p^f,p^{m_0},p^{m_1},y)$};
+
+\draw[flow] (xa) -- (ea); \draw[flow] (xv) -- (ev);
+\draw[flow] (ea) -- (za); \draw[flow] (ev) -- (zv);
+% queries
+\draw[flow] (za) -- node[left, pos=0.3] {Q} (ma);
+\draw[flow] (zv) -- node[right, pos=0.3] {Q} (mv);
+% keys and values cross over
+\draw[flow] ([xshift=5mm]za.south) -- ([xshift=-5mm]mv.north);
+\draw[flow] ([xshift=-5mm]zv.south) -- ([xshift=5mm]ma.north);
+\node at (0,-2.45) {K,V};
+\draw[flow] (ma) -- (na); \draw[flow] (mv) -- (nv);
+% residuals
+\draw[flow] (za.west) -- ++(-0.12,0) |- (na.west);
+\draw[flow] (zv.east) -- ++(0.12,0) |- (nv.east);
+\draw[flow] (na.south) |- ([yshift=2mm]pool.north) -- (pool.north);
+\draw[flow] (nv.south) |- ([yshift=2mm]pool.north) -- (pool.north);
+\draw[flow] (pool) -- (head); \draw[flow] (head) -- (pf);
+% unimodal paths
+\draw[side] ([yshift=1.5mm]za.west) -| (ua.north);
+\draw[side] ([yshift=1.5mm]zv.east) -| (uv.north);
+\draw[side] (ua) -- (wa); \draw[side] (uv) -- (wv);
+\draw[side] (wa) -- (pa); \draw[side] (wv) -- (pv);
+% ARL
+\draw[side] (pa.south) |- (mod.west);
+\draw[side] (pv.south) |- (mod.east);
+\draw[flow] (pa.south) |- (loss.west);
+\draw[flow] (pv.south) |- (loss.east);
+\draw[flow] (pf.south east) -- ++(0.15,-0.15) -- ++(1.55,0) |- ([yshift=1.5mm]loss.east);
+% gradient scaling
+\draw[grad] (mod.south west) -- ++(0,-0.12) -| (-4.42,-1.0) -- (ea.west);
+\draw[grad] (mod.south east) -- ++(0,-0.12) -| (4.42,-1.0) -- (ev.west -| ev.east);
+\node[red!70!black, align=center] at (-3.43,-0.55) {gradient\\$\times(1+a^{m_0})$};
+\node[red!70!black, align=center] at (3.43,-0.55) {gradient\\$\times(1+a^{m_1})$};
+\end{tikzpicture}
+\caption{Proposed architecture . Solid : fused path . Dashed : unimodal paths that bypass cross attention and share $\mathrm{LN}$ and $(W,b)$ with it . Dotted : ARL gradient scaling of each encoder . The residual , $\mathrm{LN}$ , and pooling steps implement (1) and (2) .}
+\label{fig:arch}
+\end{figure}
+
+
+Each stream queries the other through multi head attention~\cite{transformer} with 8 heads and a dropout rate of 0.1 :
+\begin{align}
+\tilde Z_a &= \mathrm{LN}_a\big(Z_a+\mathrm{MHA}_{a\leftarrow v}(Z_a,Z_v,Z_v)\big) ,\\
+\tilde Z_v &= \mathrm{LN}_v\big(Z_v+\mathrm{MHA}_{v\leftarrow a}(Z_v,Z_a,Z_a)\big) ,
+\end{align}
+where LN denotes layer normalization and the residual connection preserves each stream's original features . Applying mean pooling yields $\tilde z_a$ and $\tilde z_v$ , and the fused logits are computed as $p^f=W[\tilde z_a;\tilde z_v]+b$ .
+
+Operating over unpooled tokens allows the attention layer to weight specific positions in the opposite modality , whereas pooled attention loses this selectivity .
+
+\textbf{Proposition (pooled degeneracy) .} If $N_a=N_v=1$ and attention dropout is turned off , each cross attention output becomes an affine function of the other modality and stays independent of the query .
+
+\emph{Proof :} For head $h$ , the softmax normalizes over a single key , so its weight equals $\exp(s_h)/\exp(s_h)=1$ regardless of the score $s_h$ . Each head therefore outputs only the value projection $W^V_h z_v+b^V_h$ . Concatenating all heads and applying the output projection gives $Pz_v+c$ , which leads to $\tilde z_a=\mathrm{LN}_a(z_a+Pz_v+c)$ . The reverse direction $v\leftarrow a$ follows identically .\hfill$\blacksquare$
+
+During training , dropout on the attention weights (rate 0.1) randomly drops or rescales each head's unit weight , still without depending on the query . We keep this pooled variant in our ablation protocol and do not treat it as true selective attention .
+
+\textbf{Unimodal paths .} ARL requires logits that rely strictly on a single modality . Zeroing one input before the fusion block fails because the zeroed stream still attends to the active stream . Instead , we bypass the attention block completely and pad the inactive half of the classifier input with zeros :
+\begin{align}
+p^{m_0}&=W[\,\overline{\mathrm{LN}_a(Z_a)};\mathbf{0}\,]+b , &
+p^{m_1}&=W[\,\mathbf{0};\overline{\mathrm{LN}_v(Z_v)}\,]+b ,
+\end{align}
+where the overbar indicates averaging across tokens , $m_0$ represents audio , and $m_1$ represents vision .
+
+\subsection{Variance Aware Asymmetric Optimization}
+ARL scales each modality's training contribution inversely with its prediction variance~\cite{arl} . Using the self information entropy of the softmax output to approximate variance , the inverse variance score for modality $m$ is written as
+\begin{equation}
+q^{m}=1\Big/\Big(-\sum_{j=1}^{C}\sigma(p^{m})_j\log\sigma(p^{m})_j\Big) ,
+\end{equation}
+where $C$ is the class count and $\sigma$ denotes softmax .
+
+Given the current optimization dependency $d^{m}$ for modality $m$ , the gradient modulation weights are computed using a temperature parameter $T$ :
+\begin{equation}
+[a^{m_0},a^{m_1}]=\sigma\big([\,T q^{m_0}d^{m_1},\;T q^{m_1}d^{m_0}\,]\big) .
+\end{equation}
+Following the public ARL codebase , we average entropies across each mini batch , normalize them with a lower bound of 0.3 , and estimate $d^m$ from the normalized mean absolute logits . Each backbone gradient $g$ is then rescaled to $g(1+a^{m})$ , where the unit residual keeps weaker encoders from stalling . Training minimizes the combined cross entropy and unimodal regularization loss :
+\begin{equation}
+L_{ARL}=L_{CE}(p^f,y)+\gamma\,[L_{CE}(p^{m_0},y)+L_{CE}(p^{m_1},y)] .
+\end{equation}
+
+Because both unimodal branches reuse the shared linear head and layer normalization weights , integrating ARL introduces zero extra parameters outside the fusion layer . Algorithm~\ref{alg:train} outlines the full training loop .
+
+\begin{algorithm}[t]
+\caption{Cross attention fusion trained with ARL}\label{alg:train}
+\begin{algorithmic}[1]
+\STATE $a^{m_0}\leftarrow a^{m_1}\leftarrow 0.5$
+\FOR{each epoch $e$ and mini batch $(x_a,x_v,y)$}
+\STATE Encode $Z_a,Z_v$ ; if $e>e_w$ , attach gradient scaling $1+a^{m}$
+\STATE Compute $p^f$ via cross attention , and $p^{m_0},p^{m_1}$ without it
+\STATE $\gamma_e\leftarrow\gamma$ if $e>e_w$ , else $1$
+\STATE $L\leftarrow L_{CE}(p^f,y)+\gamma_e\sum_m L_{CE}(p^m,y)$
+\STATE Backpropagate , clip the gradient norm , and update weights
+\IF{$e>e_w$}
+\STATE Update $a^{m_0},a^{m_1}$ from logits (used in the next step)
+\ENDIF
+\ENDFOR
+\end{algorithmic}
+\end{algorithm}
+
+\section{Experimental Protocol}\label{sec:exp}
+\subsection{Dataset and Implementation Details}
+CREMA D consists of 7,442 acted audio visual clips labeled across six emotion categories~\cite{cremad} ; we adopt the exact partition from the ARL repository with 6,698 training clips and 744 test clips . Each audio track is resampled to 22.05\,kHz , padded or trimmed to 3\,s , and transformed into a $257\times188$ log magnitude spectrogram . A single frame sampled at random from each video clip during both training and evaluation is resized or cropped to $224\times224$ . We train both ResNet 18 encoders from scratch using SGD (learning rate $10^{-3}$ , momentum 0.9 , weight decay $10^{-4}$ , batch size 64) over 100 epochs , dropping the learning rate by a factor of 10 at epoch 70 . For ARL optimization , we set $\gamma=4$ , $T=8$ , and warm up length $e_w=5$ .
+
+To prevent tuning models directly on test samples , we report final epoch accuracy and macro F1 averaged across seeds 0 , 1 , and 2 alongside their standard deviation . Because this partition lacks a separate validation split , peak epoch scores are reported strictly for reference against earlier studies and remain optimistic . Evaluation covers all 744 test clips . Since all 91 actors appear across both training and test splits , these numbers reflect speaker dependent recognition . Our codebase has cleared CPU smoke tests using synthetic tensors but awaits full GPU training on CREMA D .
+
+\subsection{Main Comparison}
+Table~\ref{tab:main} summarizes published reference benchmarks alongside placeholder rows for our planned experiments . Baseline figures are taken directly from~\cite{arl} without re execution ; because their checkpoint selection rules and spectrogram dimensions (listed as $257\times299$) may vary , only our own rows will serve as a strictly controlled comparison once executed .
+
+\begin{table}[t]
+\caption{Comparison on CREMA D}\label{tab:main}
+\centering
+\begin{tabular}{lcc}
+\toprule
+Method & Acc (\%) $\uparrow$ & Macro F1 (\%) $\uparrow$\\
+\midrule
+\multicolumn{3}{l}{\emph{Published in \cite{arl}}}\\
+Audio only & 57.27 & 57.89\\
+Visual only & 62.17 & 62.78\\
+Concatenation & 58.83 & 59.43\\
+OGM GE & 64.34 & 64.93\\
+PMR & 65.12 & 65.91\\
+MMPareto & 70.19 & 70.82\\
+MLA & 73.21 & 73.77\\
+D\&R & 73.52 & 73.96\\
+ARL (concat) & 76.61 & 77.14\\
+\midrule
+\multicolumn{3}{l}{\emph{Our runs , final epoch (pending GPU execution)}}\\
+ARL (concat) & \resARLAcc & \resARLF\\
+Ours (cross attention + ARL) & \resOursAcc & \resOursF\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Ablation Study}
+Table~\ref{tab:abl} isolates the impact of the fusion head from that of ARL optimization . The top two rows optimize solely the fused cross entropy loss , whereas the bottom three rows introduce asymmetric gradient scaling and unimodal regularization . Including the pooled row verifies whether performance shifts require spatial temporal token selection or simply stem from the added cross modal projection .
+
+\begin{table}[t]
+\caption{Ablation protocol on CREMA D (runs pending)}\label{tab:abl}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{1.8pt}
+\begin{tabular}{lcccc}
+\toprule
+ & \multicolumn{2}{c}{Final epoch} & \multicolumn{2}{c}{Best epoch}\\
+Configuration & Acc $\uparrow$ & F1 $\uparrow$ & Acc $\uparrow$ & F1 $\uparrow$\\
+\midrule
+Concatenation & \resBaseAcc & \resBaseF & \bestBaseAcc & \bestBaseF\\
++ Token cross attention & \resCAAcc & \resCAF & \bestCAAcc & \bestCAF\\
+\midrule
+Concatenation + ARL & \resARLAcc & \resARLF & \bestARLAcc & \bestARLF\\
+Pooled cross attention + ARL & \resPooledAcc & \resPooledF & \bestPooledAcc & \bestPooledF\\
+Token cross attention + ARL & \resOursAcc & \resOursF & \bestOursAcc & \bestOursF\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Every row contrast isolates one architectural decision . Comparing rows~1 and~2 contrasts plain concatenation against token level cross attention under standard cross entropy , capturing the full effect of the module including its extra parameters and layer normalization . Rows~3 through~5 repeat this comparison under ARL . Contrasting row~3 against row~4 measures the impact of inserting the degenerate cross modal projection with normalization . Contrasting row~4 against row~5 holds the module architecture and parameter count constant while switching inputs from pooled vectors to unpooled tokens , isolating query dependent selection across time frequency and spatial locations . Finally , comparing row~1 with row~3 and row~2 with row~5 reveals the gain brought by ARL under each fusion mechanism .
+
+
+\section{Conclusion and Limitations}
+We integrated bi directional cross attention inside ARL , proved mathematically why pooled vector attention collapses into a linear map , and built leak free unimodal paths . Because this paper presents no trained checkpoints for our proposed architecture , whether spatial temporal cross attention outperforms plain concatenation remains an open empirical question . Our planned benchmark covers two modalities , a single acted emotion dataset with a speaker dependent split , one frame per video clip , and three random seeds . Running these experiments on GPU is our immediate next step . Finally , the six modality taxonomy serves as a conceptual guide , and testing it on live physiological and environmental streams inside the Nabra platform remains future work .
+
+\begin{thebibliography}{99}
+\bibitem{cremad} H. Cao, D. G. Cooper, M. K. Keutmann, R. C. Gur, A. Nenkova, and R. Verma, ``CREMA-D: Crowd-sourced emotional multimodal actors dataset,'' \emph{IEEE Trans. Affective Comput.}, vol. 5, no. 4, pp. 377--390, 2014.
+\bibitem{arl} S. Wei, C. Luo, and Y. Luo, ``Improving multimodal learning via imbalanced learning,'' in \emph{Proc. ICCV}, 2025, arXiv:2507.10203.
+\bibitem{pdmp} S. Wei, C. Luo, Q. Zhu, and Y. Luo, ``PDMP: Rethinking balanced multimodal learning via performance-dominant modality prioritization,'' arXiv:2604.05773, 2026.
+\bibitem{praveen} R. G. Praveen \emph{et al.}, ``A joint cross-attention model for audio-visual fusion in dimensional emotion recognition,'' arXiv:2203.14779, 2022.
+\bibitem{byeon} J. Byeon, J. Kim, and S. Lim, ``Multimodal emotion recognition via bi-directional cross-attention and temporal modeling,'' arXiv:2603.11971, 2026.
+\bibitem{tcn} S. Bai, J. Z. Kolter, and V. Koltun, ``An empirical evaluation of generic convolutional and recurrent networks for sequence modeling,'' arXiv:1803.01271, 2018.
+\bibitem{ogm} X. Peng, Y. Wei, A. Deng, D. Wang, and D. Hu, ``Balanced multimodal learning via on-the-fly gradient modulation,'' in \emph{Proc. CVPR}, 2022, pp. 8238--8247.
+\bibitem{agm} H. Li, X. Li, P. Hu, Y. Lei, C. Li, and Y. Zhou, ``Boosting multi-modal model performance with adaptive gradient modulation,'' in \emph{Proc. ICCV}, 2023, pp. 22214--22224.
+\bibitem{pmr} Y. Fan, W. Xu, H. Wang, J. Wang, and S. Guo, ``PMR: Prototypical modal rebalance for multimodal learning,'' in \emph{Proc. CVPR}, 2023, pp. 20029--20038.
+\bibitem{gblend} W. Wang, D. Tran, and M. Feiszli, ``What makes training multi-modal classification networks hard?'' in \emph{Proc. CVPR}, 2020, pp. 12695--12705.
+\bibitem{mla} X. Zhang, J. Yoon, M. Bansal, and H. Yao, ``Multimodal representation learning by alternating unimodal adaptation,'' arXiv:2311.10707, 2023.
+\bibitem{mmpareto} Y. Wei and D. Hu, ``MMPareto: Boosting multimodal learning with innocent unimodal assistance,'' arXiv:2405.17730, 2024.
+\bibitem{dr} Y. Wei, S. Li, R. Feng, and D. Hu, ``Diagnosing and re-learning for balanced multimodal learning,'' in \emph{Proc. ECCV}, 2024, pp. 71--86.
+\bibitem{lowq} Q. Zhang \emph{et al.}, ``Multimodal fusion on low-quality data: A comprehensive survey,'' arXiv:2404.18947, 2024.
+\bibitem{missing} R. Wu, H. Wang, H.-T. Chen, and G. Carneiro, ``Deep multimodal learning with missing modality: A survey,'' \emph{Trans. Mach. Learn. Res.}, 2026.
+\bibitem{resnet} K. He, X. Zhang, S. Ren, and J. Sun, ``Deep residual learning for image recognition,'' in \emph{Proc. CVPR}, 2016, pp. 770--778.
+\bibitem{transformer} A. Vaswani \emph{et al.}, ``Attention is all you need,'' in \emph{Proc. NeurIPS}, 2017.
+\end{thebibliography}
+
+\section*{Authors}
+\newcommand{\person}[3]{\noindent\begin{minipage}[c]{0.22\columnwidth}\includegraphics[width=\linewidth]{photos/#1}\end{minipage}\hfill
+\begin{minipage}[c]{0.74\columnwidth}\small\textbf{#2}\\ #3\end{minipage}\par\medskip}
+\person{sarah}{Sarah Ahmed Aboumandíle}{University College of Applied Sciences (UCAS), Gaza, Palestine.}
+\person{asala}{Asala Abu Gharara}{University College of Applied Sciences (UCAS), Gaza, Palestine.}
+\person{mahmoud}{Mahmoud Mansour Abdo}{Dept. of Electrical Technology, Assiut International Technological University (AITU), Egypt.}
+\person{medhat}{Medhat Attia}{School of Computing and Engineering, University of West London, United Kingdom.}
+\end{document}
+
+
+\section*{Authors}
+\newcommand{\person}[3]{\noindent\begin{minipage}[c]{0.22\columnwidth}\includegraphics[width=\linewidth]{photos/#1}\end{minipage}\hfill
+\begin{minipage}[c]{0.74\columnwidth}\small\textbf{#2}\\ #3\end{minipage}\par\medskip}
+\person{sarah}{Sarah Ahmed Abu Mandeel}{Team leader. University College of Applied Sciences (UCAS), Gaza, Palestine.}
+\person{asala}{Asala Abu Gharara}{University College of Applied Sciences (UCAS), Gaza, Palestine.}
+\person{mahmoud}{Mahmoud Mansour Abdo}{Dept. of Electrical Technology, Assiut International Technological University (AITU), Egypt.}
+\person{medhat}{Medhat Attia}{School of Computing and Engineering, University of West London, United Kingdom.}
+\end{document}
